@@ -1,0 +1,19 @@
+# 环境变量与密钥
+.env
+
+# Python 缓存
+__pycache__/
+*.pyc
+
+# 虚拟环境
+.venv/
+
+# 数据库文件
+*.db
+*.sqlite3
+
+# 日志文件
+*.log
+
+# 本地图片处理结果
+/outputs/

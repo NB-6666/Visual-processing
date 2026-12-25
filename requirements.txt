@@ -1,0 +1,5 @@
+numpy
+opencv-python-headless
+openai>=1
+pydantic>=2.5,<3
+python-dotenv
