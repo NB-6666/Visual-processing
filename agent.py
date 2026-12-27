@@ -1,9 +1,48 @@
+import json
+
 from openai import OpenAI
 
 from config import API_KEY, BASE_URL, MODEL, MAX_STEPS, HISTORY_TURNS, check_config
 from prompts import SYSTEM_PROMPT
 from database import init_db, load_messages, save_turn
 from tool_registry import TOOL_REGISTRY, TOOL_SCHEMAS, execute_tool
+
+
+def _print_tool_call(tool_call):
+    """显示模型选择的工具及参数，实际的参数校验由 execute_tool 负责。"""
+    print("-" * 50)
+    print("工具调用ID：", tool_call.id)
+    print("大模型选择的工具：", tool_call.function.name)
+    print("大模型生成的参数：")
+    arguments = tool_call.function.arguments
+    try:
+        arguments_dict = json.loads(arguments)
+        print(json.dumps(arguments_dict, ensure_ascii=False, indent=4))
+    except (json.JSONDecodeError, TypeError):
+        print("工具参数格式异常：", arguments)
+
+
+def _print_tool_result(tool_name, tool_content):
+    """只在终端显示摘要，保留完整的 tool_content 供下一轮使用。"""
+    print("工具执行结果：")
+    try:
+        result = json.loads(tool_content)
+    except (json.JSONDecodeError, TypeError):
+        # 工具失败时，注册表返回的可能是一段普通文本。
+        print(tool_content)
+        return
+
+    if tool_name == "detect_objects" and isinstance(result, dict):
+        print("检测目标数量：", result.get("total_count"))
+        print("类别统计：", result.get("class_counts"))
+        print("保存路径：", result.get("output_path"))
+        performance = result.get("performance")
+        if isinstance(performance, dict):
+            total_ms = performance.get("total_ms")
+            if isinstance(total_ms, (int, float)):
+                print(f"运行耗时 {total_ms:.2f} ms")
+    else:
+        print(result)
 
 
 class VisionAgent:
@@ -116,8 +155,10 @@ class VisionAgent:
 
             # 10. 遍历并执行所有工具
             for tool_call in message.tool_calls:
-
+                _print_tool_call(tool_call)
                 tool_content = execute_tool(tool_call, self.tools)
+                _print_tool_result(tool_call.function.name, tool_content)
+                print("-" * 50)
 
                 # 11. 将工具执行结果反馈给大模型
                 tool_messages.append({

@@ -60,7 +60,7 @@ def main():
 
             print("-" * 45)
 
-            print("本轮Token消耗：", agent.last_tokens)
+            print("本轮Token消耗：", agent.last_tokens)exit
             print("当前上下文消息数：", len(agent.messages))
             print("聊天记录已保存")
 

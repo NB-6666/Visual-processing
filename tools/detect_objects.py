@@ -1,63 +1,96 @@
 import json
-from pathlib import Path
+
 from functools import lru_cache
+from pathlib import Path
+from time import perf_counter
+from typing import Annotated
+
 import cv2
 import numpy as np
+
+from pydantic import Field
+
 
 # 获取项目根目录
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
-# 兼容在 VS Code 中直接运行当前文件。
+
+# 兼容VS Code直接运行
 if __name__ == "__main__" and not __package__:
+
     import sys
 
     sys.path.insert(0, str(PROJECT_ROOT))
 
+
+# 导入工具注册装饰器
+from tools import tool
+
+# 导入图片读写函数
 from tools._image_io import read_image, save_png
 
 # 设置模型权重文件路径
 MODEL_PATH = PROJECT_ROOT / "yolo11n.pt"
 
-# 缓存YOLO模型，避免重复加载
+
 @lru_cache(maxsize=1)
 def _get_model():
-
-    """
-    获取YOLO目标检测模型。
-
-    首次调用时加载模型，
-    后续调用直接返回缓存中的模型对象。
-    """
-
+    """首次调用时加载 YOLO，后续调用直接复用缓存中的模型对象。"""
     # 检查模型文件是否存在
     if not MODEL_PATH.is_file():
+        raise FileNotFoundError(f"找不到模型权重文件：{MODEL_PATH}")
 
-        raise FileNotFoundError(
-            f"找不到模型权重文件：{MODEL_PATH}"
-        )
-
-    # 延迟导入YOLO
+    # 延迟导入，避免 Agent 扫描工具时加载推理库。
     from ultralytics import YOLO
 
-    # 加载预训练模型
-    model = YOLO(str(MODEL_PATH))
-
-    # 返回模型对象
-    return model
+    return YOLO(str(MODEL_PATH))
 
 
+# 自动注册目标检测工具
+@tool
 def detect_objects(
-    path: str,
-    conf_threshold: float = 0.5,
+
+    path: Annotated[
+        str,
+        Field(
+            min_length=1,
+            description="需要进行目标检测的本地图片完整路径"
+        )
+    ],
+
+    conf_threshold: Annotated[
+        float,
+        Field(
+            ge=0,
+            le=1,
+            description="目标检测的最低置信度阈值，默认0.5"
+        )
+    ] = 0.5,
+
+    save_image: Annotated[
+        bool,
+        Field(
+            description=(
+                "是否绘制检测框并保存标注图片。"
+                "用户只需要查询目标数量或类别时设置为false，"
+                "用户需要标注图片时设置为true。"
+            )
+        )
+    ] = True
+
 ) -> dict:
-    """使用 YOLO 模型对本地图片进行目标检测。
 
-    参数：
-        path：图片文件路径
-        conf_threshold：置信度阈值，默认0.5
+    """
+    使用YOLO模型检测本地图片中的目标。
 
-    返回：
-        包含检测结果、类别统计和标注图片路径的字典。
+    返回目标类别、数量、置信度、检测框坐标、
+    检测框面积及各阶段运行耗时。
+
+    当save_image为True时，生成带有检测框的PNG图片，
+    并返回output_path。
+
+    当save_image为False时，只返回检测数据，
+    output_path为空。
     """
 
     # 1. 检查置信度阈值
@@ -66,8 +99,14 @@ def detect_objects(
     if not 0 <= conf_threshold <= 1:
         raise ValueError("置信度阈值必须在 0 到 1 之间")
 
-    # 2. 读取图片
+    # 检查是否保存图片的参数
+    if not isinstance(save_image, bool):
+        raise ValueError("save_image必须是布尔类型")
+
+    # 2. 从读取图片开始计时。相邻两个时间点之差是一个阶段的耗时。
+    t0 = perf_counter()
     image = read_image(path)
+    t1 = perf_counter()
 
     # 3. 检查图片数据类型
     if image.dtype != np.uint8:
@@ -86,17 +125,19 @@ def detect_objects(
     elif channels != 3:
         raise ValueError("只支持灰度图、BGR 彩色图和 BGRA 图片")
 
-    # 7. 调用检测函数时再导入 YOLO，避免 Agent 扫描工具时加载推理库。
-    # 7. 获取缓存中的YOLO模型
+    # 7. 首次加载模型，后续从缓存获取。
+    t2 = perf_counter()
     model = _get_model()
-    
-    # 8. 执行目标检测
+    t3 = perf_counter()
+
+    # 8. 测量整个 predict 调用，包括 YOLO 内部的预处理、推理和后处理。
     results = model.predict(
         source=image,
         conf=conf_threshold,
         device="cpu",
         verbose=False,
     )
+    t4 = perf_counter()
 
     # 9. 获取检测结果
     result = results[0]
@@ -105,7 +146,7 @@ def detect_objects(
     boxes = result.boxes
 
     # 11. 在副本上标注，原图保持不变。
-    draw_image = image.copy()
+    draw_image = image.copy() if save_image else None
     detections = []
     class_counts = {}
     color = (0, 255, 0)
@@ -136,19 +177,35 @@ def detect_objects(
         detections.append(detection)
         class_counts[class_name] = class_counts.get(class_name, 0) + 1
 
-        # 13. 绘图使用整数坐标。先画框，最后统一写字，避免框线穿过文字。
-        x1, y1, x2, y2 = [round(v) for v in bbox]
-        cv2.rectangle(draw_image, (x1, y1), (x2, y2), color, 2)
-        label = f"{class_name} {confidence:.2f}"
-        labels.append((x1, y1, label))
+        # 13. 只在需要标注图时绘制检测框并记录标签。
+        if draw_image is not None:
+            x1, y1, x2, y2 = [round(v) for v in bbox]
+            cv2.rectangle(draw_image, (x1, y1), (x2, y2), color, 2)
+            label = f"{class_name} {confidence:.2f}"
+            labels.append((x1, y1, label))
 
     # 14. 绘制总数和各个目标的标签，最后只保存一次图片。
     total_count = len(detections)
-    occupied = []
-    _draw_label(draw_image, 10, 5, f"Total Objects: {total_count}", (0, 255, 255), occupied)
-    for x1, y1, label in labels:
-        _draw_label(draw_image, x1, y1, label, color, occupied)
-    output_path = save_png(draw_image, path, "detect")
+
+    if draw_image is not None:
+
+        occupied = []
+        _draw_label(draw_image, 10, 5, f"Total Objects: {total_count}", (0, 255, 255), occupied)
+        for x1, y1, label in labels:
+            _draw_label(draw_image, x1, y1, label, color, occupied)
+
+        # 单独统计 PNG 编码和写入文件的时间。没有检测框时也会执行。
+        t5 = perf_counter()
+        output_path = str(save_png(draw_image, path, "detect"))
+        t6 = perf_counter()
+
+    else:
+
+        # 不生成标注图片
+        output_path = None
+
+        # 图片保存耗时为0
+        t5 = t6 = perf_counter()
 
     # 15. 两种筛选条件相互独立。没有检测到目标时，两项都返回 None。
     best_detection = max(
@@ -158,7 +215,7 @@ def detect_objects(
         detections, key=lambda item: item["area"], default=None
     )
 
-    # 16. 返回字典，方便调用者直接读取字段。
+    # 16. 汇总检测信息。
     detection_result = {
         "image_info": {
             "width": image_width,
@@ -170,7 +227,20 @@ def detect_objects(
         "detections": detections,
         "best_detection": best_detection,
         "largest_detection": largest_detection,
-        "output_path": str(output_path),
+        "output_path": output_path,
+    }
+    t7 = perf_counter()
+
+    # 17. 从秒换算成毫秒。保留原始精度，打印时再控制小数位数。
+    detection_result["performance"] = {
+        "read_image_ms": (t1 - t0) * 1000,
+        "prepare_ms": (t2 - t1) * 1000,
+        "get_model_ms": (t3 - t2) * 1000,
+        "predict_ms": (t4 - t3) * 1000,
+        "postprocess_ms": (t5 - t4) * 1000,
+        "save_image_ms": (t6 - t5) * 1000,
+        "summary_ms": (t7 - t6) * 1000,
+        "total_ms": (t7 - t0) * 1000,
     }
     return detection_result
 
