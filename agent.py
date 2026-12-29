@@ -22,16 +22,17 @@ def _print_tool_call(tool_call):
         print("工具参数格式异常：", arguments)
 
 
-def _print_tool_result(tool_name, tool_content):
-    """只在终端显示摘要，保留完整的 tool_content 供下一轮使用。"""
-    print("工具执行结果：")
+def _parse_tool_result(tool_content):
+    """解码工具返回值，普通文本和错误消息保留原样。"""
     try:
-        result = json.loads(tool_content)
+        return json.loads(tool_content)
     except (json.JSONDecodeError, TypeError):
-        # 工具失败时，注册表返回的可能是一段普通文本。
-        print(tool_content)
-        return
+        return tool_content
 
+
+def _print_tool_result(tool_name, result):
+    """在终端显示结果，目标检测只显示摘要。"""
+    print("工具执行结果：")
     if tool_name == "detect_objects" and isinstance(result, dict):
         print("检测目标数量：", result.get("total_count"))
         print("类别统计：", result.get("class_counts"))
@@ -49,7 +50,7 @@ class VisionAgent:
     def __init__(self):
         init_db()
 
-        # 第一次对话时再创建客户端，本地 run_tool 不需要 API 密钥。
+        # 第一次对话时再创建客户端，云端工具 describe_image 单独创建客户端。
         self.client = None
 
         # 设置模型名称
@@ -157,7 +158,14 @@ class VisionAgent:
             for tool_call in message.tool_calls:
                 _print_tool_call(tool_call)
                 tool_content = execute_tool(tool_call, self.tools)
-                _print_tool_result(tool_call.function.name, tool_content)
+                tool_name = tool_call.function.name
+                result = _parse_tool_result(tool_content)
+                _print_tool_result(tool_name, result)
+                # 图片理解会额外请求一次视觉模型，外层对话的 usage 不包含这笔用量。
+                if tool_name == "describe_image" and isinstance(result, dict):
+                    tokens = result.get("total_tokens")
+                    if type(tokens) is int and tokens > 0:
+                        total_tokens += tokens
                 print("-" * 50)
 
                 # 11. 将工具执行结果反馈给大模型

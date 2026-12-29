@@ -28,6 +28,15 @@ def read_image(path: str) -> np.ndarray:
     return image
 
 
+def read_binary(path: str) -> np.ndarray:
+    """只接受明确的二值掩膜，避免把普通灰度图中所有非零像素都当成目标。"""
+    image = read_image(path)
+    if (image.ndim != 2 or image.dtype != np.uint8
+            or np.any((image != 0) & (image != 255))):
+        raise ValueError("需要单通道、8 位、仅含 0 或 255 的二值图，请先调用 threshold_image。")
+    return image
+
+
 def save_png(image: np.ndarray, source_path: str, operation: str) -> Path:
     """将处理结果另存为 PNG，返回供下一个工具使用的完整路径。"""
     if image.dtype not in (np.uint8, np.uint16):

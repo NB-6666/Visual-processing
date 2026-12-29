@@ -6,6 +6,8 @@
 
 | 我想做什么 | 从哪里开始 |
 | --- | --- |
+| 离线演示垫片计数和分割评估 | `python examples/parts_demo.py`，自动生成样图和真实标注 |
+| 离线扫描单页文档 | 把照片放在 `images/document.jpg`，运行 `python examples/document_demo.py` |
 | 离线查看图片信息 | `python agent.py ".\sample.jpg"` |
 | 离线生成灰度图 | `python -m tools.gray_image ".\sample.jpg"` |
 | 让 DeepSeek 选择工具 | 配置环境变量后运行 `python main.py` |
@@ -58,9 +60,58 @@ python main.py
 
 > 将 D:\images\sample.jpg 转成灰度图，再用阈值 150 对灰度图做二值化。读取最后生成的图片，告诉我宽度、高度、通道数和两个输出路径。
 
-把示例路径换成你的图片路径。输入 `exit` 退出。一次任务可能产生多次模型请求，终端会显示决策轮次、调用的工具及本轮 Token 用量。
+也可以选一张允许上传的图片，试试同时检测和描述。
 
-**数据范围**　现有图像工具在本机读写图片。对话模式会把问题、最近的对话、工具描述和工具返回值发送给模型，其中可能包含本地路径和历史查询结果。当前工具不会上传图片文件本身。只需本地处理时可使用下方的 `run_tool()` 示例。
+> D:\images\sample.jpg 里有几个人？他们在做什么？不用保存标注图。
+
+把示例路径换成你的图片路径。输入 `exit` 退出。终端显示决策轮次、调用的工具及本轮 Token 用量，合计包括对话请求和图片理解工具成功返回的用量。
+
+**数据范围**　对话模式会把问题、最近的对话、工具描述和工具返回值发送给模型，其中可能包含本地路径和历史查询结果。`describe_image` 还会将图片编码为 PNG，连同问题发给配置的云端模型，可能产生费用。直接用 `run_tool()` 调用它也会联网。如需完全离线处理，请直接调用下方示例中的本地工具。
+
+## 运行学习示例
+
+四个演示脚本都放在 [examples/](examples/)。以下命令从项目根目录运行。如果已经进入 `examples/`，去掉命令中的 `examples/` 前缀即可。脚本自动定位项目根目录，生成的图片仍保存在根目录的 `outputs/` 中。手动传入的相对图片路径以当前终端目录为准。
+
+| 示例 | 运行命令 | 准备工作 |
+| --- | --- | --- |
+| [文档扫描](examples/document_demo.py) | `python examples/document_demo.py` | 准备 `images/document.jpg`，全程离线 |
+| [垫片计数](examples/parts_demo.py) | `python examples/parts_demo.py` | 运行时生成样图，全程离线 |
+| [YOLO 目标检测](examples/yolo_demo.py) | `python examples/yolo_demo.py "D:\images\sample.jpg"` | 安装 Ultralytics，根目录放置 `yolo11n.pt`。省略路径会尝试原来的本机 WIDER 样图 |
+| [云端图片理解](examples/vision_demo.py) | `python examples/vision_demo.py "D:\images\sample.png"` | 配置上文的环境变量。仅传入允许上传的图片，云端调用可能产生费用 |
+
+将示例中的 `D:\images\sample.jpg`、`D:\images\sample.png` 替换为实际路径。云端图片理解支持 PNG、JPEG 和 WebP。也可以在项目根目录以模块方式运行，例如 `python -m examples.parts_demo --touching`。
+
+## 工业视觉练习：为什么 6 个垫片只数到了 5 个？
+
+在项目根目录运行 [parts_demo.py](examples/parts_demo.py)。它生成 6 个垫片、3 粒亮噪点和一张由已知几何位置生成的真实标注图。右下角的垫片亮度为 145，其他垫片为 215。脚本直接使用 Agent 的工具注册表，无需联网、模型权重或额外数据。
+
+```powershell
+python examples/parts_demo.py
+python examples/parts_demo.py --min-area 1
+python examples/parts_demo.py --threshold 150
+python examples/parts_demo.py --touching
+```
+
+先打开终端给出的“对照图”。左侧是原图，中间是二值图，右侧的绿框标出保留区域，橙色十字标出质心。每次只改一个条件。
+
+| 改动 | 原始区域数 | 保留区域数 | 二值图 IoU | 怎样解释结果 |
+| --- | ---: | ---: | ---: | --- |
+| 默认阈值 127，最小面积 100 | 9 | 6 | 99.78% | 每粒噪点只有 29 个像素，被面积条件排除 |
+| 最小面积降为 1 | 9 | 9 | 99.78% | 3 粒噪点也被计数，二值图本身没有改变 |
+| 亮度阈值提高到 150 | 8 | 5 | 83.15% | 较暗的垫片消失，漏掉 6472 个前景像素 |
+| 左上两片相接 | 8 | 5 | 99.78% | 两片合成一个连通域，最大外接框宽度从 101 增至 201 像素 |
+
+**读代码的顺序**
+
+1. [二值化](tools/threshold_image.py) 将亮度严格大于阈值的像素设成白色。先预测阈值 144 和 145 的结果，再分别运行验证。
+2. [连通域测量](tools/measure_components.py) 把横、竖或对角相连的前景像素归入同一区域。跳过背景后按面积筛选，面积等于下限时保留。尝试把最小面积设为 29 和 30。面积只计算前景像素，外接框还包含中间的孔和四角的背景。图像左上角为原点，横向为 x，纵向为 y。没有标定时只报告像素单位。
+3. [分割评估](tools/evaluate_mask.py) 比较面积过滤前的二值图与真实标注。TP 是正确识别的前景像素数，FP 是误报数，FN 是漏报数。IoU = TP / (TP + FP + FN)。即使两个垫片的像素都识别正确，只要它们碰在一起，计数仍可能出错。合成样图上的指标仅用于验证逻辑。
+
+**在 Agent 中试用**　启动 `python main.py`，把下面两个占位符替换成同一次运行打印的路径。对话模式的数据范围见上文。
+
+> 对黑底亮垫片原图「原图路径」按阈值 127 二值化，统计面积至少 100 像素的白色连通域，保存标注图。将二值图与「真实标注路径」比较，报告 IoU、误报和漏报像素数。
+
+**换成实拍图**　固定手机，从正上方拍一组摆放分离的垫片。记录光线、间距和人工计数。用一批照片调参数，保留另一批照片做测试，记录逐图计数、绝对误差和失败原因。只有人工计数时只评估数量。评估分割还需要逐像素标注，不能用画框图代替。
 
 ## 离线串联多个工具
 
@@ -81,13 +132,32 @@ print("二值图信息", info)
 
 最后一次调用会重新读取磁盘上的二值图。它的宽高应与灰度图一致，`channels` 为 `1`，`dtype` 为 `uint8`。若只需要二值图，可直接向 `threshold_image` 传入彩色原图，工具内部会先转灰度。
 
+## 文档扫描
+
+[教学脚本](examples/document_demo.py) 按步骤保存中间图和三种扫描件。样图的下边有阴影，演示时每边裁去 2%。[Agent 工具](tools/scan_document.py) 默认保留全页，仅保存选定模式的 PNG。两者共用轮廓筛选、角点排序和透视矫正代码。可以在项目根目录离线调用。
+
+```python
+from agent import VisionAgent
+
+scan = VisionAgent().run_tool("scan_document", path="images/document.jpg",
+                              mode="binary", trim_percent=2)
+print(scan["output_path"])
+```
+
+拍摄时让平整的纸张四角入镜、占画面至少 10%，尽量让文字朝上。先在缩小图上找凸四边形，再回到原图按左上、右上、右下、左下的顺序矫正。输出宽高按较长的对边估算，不能据此推算实际纸张尺寸。其他大矩形也可能被选中。字迹很浅时先用灰度模式，靠边有内容时保留默认裁边值。
+
 ## 内置工具
 
 | 工具 | 参数 | 功能与限制 |
 | --- | --- | --- |
 | [get_image_info](tools/image_info.py) | `path` | 返回宽度、高度、通道数和数据类型 |
+| [scan_document](tools/scan_document.py) | `path`、`mode="binary"`、`max_size=1000`、`trim_percent=0` | 对 8 位照片进行单页扫描。模式可选 color、gray、binary。定位图最长边参数为 300～3000，每边可裁 0～5%。不含 OCR |
+| [detect_objects](tools/detect_objects.py) | `path`、`conf_threshold=0.5`、`save_image=True` | 用本地 YOLO11n 检测目标并统计类别，需要 Ultralytics 和项目根目录的 `yolo11n.pt` |
+| [describe_image](tools/describe_image.py) | `path`、可选的 `question` | 调用云端视觉模型描述场景、动作等，返回 `description` 和 `total_tokens` |
 | [gray_image](tools/gray_image.py) | `path` | 另存单通道 PNG，忽略透明通道，可保留 8 位或 16 位无符号整数像素 |
 | [threshold_image](tools/threshold_image.py) | `path`、`threshold=127` | 仅支持 `uint8`。阈值为 0～255 的整数，大于阈值的像素变为 255，等于或小于阈值的变为 0 |
+| [measure_components](tools/measure_components.py) | `path`、`min_area=100`、`foreground="white"`、`save_image=False` | 测量单通道 8 位 0/255 图。统计全部保留区域，最多列出和标注最大的 50 个。暗目标用 `black` |
+| [evaluate_mask](tools/evaluate_mask.py) | `path`、`reference_path`、`foreground="white"` | 预测图和真实标注须为对齐且同尺寸、同前景颜色的单通道 8 位 0/255 图。返回像素级精确率、召回率、IoU 和 F1，分母为零时返回 `null` |
 | [get_current_time](tools/current_time.py) | 无 | 返回电脑当前的本地日期和时间 |
 | [get_message_count](tools/history.py) | 无 | 统计全部聊天消息，用户问题与助手回复分别计数 |
 | [search_messages](tools/history.py) | `keyword`、`limit=5` | 从新到旧查询历史消息，可返回 1～50 条 |
@@ -157,7 +227,7 @@ python -c "from agent import VisionAgent; print(VisionAgent().run_tool('calculat
 python -m unittest discover -s tests -v
 ```
 
-现有测试使用临时目录和临时数据库，无需访问模型。可参考 [工具注册测试](tests/test_registry.py) 和 [灰度图测试](tests/test_gray_image.py)。新增工具需要补充对应的测试。例如阈值为 150 时，输入像素 `[149, 150, 151]` 应得到 `[0, 0, 255]`，可以验证临界值处理是否正确。
+测试无需调用云端 API。[图片理解测试](tests/test_describe_image.py) 使用模拟响应和临时图片，[目标检测测试](tests/test_detect_objects.py) 使用本地权重和 [test_model_cache.py](test_model_cache.py) 中的样图。也可参考 [工具注册测试](tests/test_registry.py) 和 [灰度图测试](tests/test_gray_image.py)。
 
 | 现象 | 先检查这里 |
 | --- | --- |

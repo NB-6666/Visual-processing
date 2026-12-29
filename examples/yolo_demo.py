@@ -1,16 +1,33 @@
+import argparse
 import json
+import sys
+from pathlib import Path
+
 import cv2
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if __name__ == "__main__" and not __package__:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 from ultralytics import YOLO
 from tools._image_io import read_image, save_png
 
+parser = argparse.ArgumentParser(description="使用本地 YOLO11n 查看检测框和分类统计")
+parser.add_argument(
+    "image", nargs="?", help="待检测图片路径，省略时使用原来的 WIDER 样图",
+    default=r"D:\BaiduNetdiskDownload\wider\WIDER_train\images\2--Demonstration\2_Demonstration_Demonstration_Or_Protest_2_55.jpg",
+)
+path = parser.parse_args().image
+if not Path(path).is_file():
+    parser.error("找不到样图，请在脚本名后传入本地图片路径。")
+
 # 1. 加载预训练模型
-model = YOLO("yolo11n.pt")
+model_path = PROJECT_ROOT / "yolo11n.pt"
+if not model_path.is_file():
+    parser.error(f"找不到本地模型权重 {model_path}")
+model = YOLO(str(model_path))
 
-# 2. 设置图片路径
-path = r"D:\BaiduNetdiskDownload\wider\WIDER_train\images\2--Demonstration\2_Demonstration_Demonstration_Or_Protest_2_55.jpg"
-
-# 3. 读取图片
+# 2～3. 读取命令行指定的图片或默认样图
 image = read_image(path)
 
 # 4. 查看图片信息
